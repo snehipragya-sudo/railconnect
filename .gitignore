@@ -18,8 +18,8 @@ venv/
 .coverage
 htmlcov/
 
-# Database files
-*.db
+# Database files and backups
+*.db*
 *.sqlite3
 
 # macOS
