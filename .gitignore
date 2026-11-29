@@ -27,3 +27,6 @@ htmlcov/
 
 # IDE
 .vscode/
+
+# Editor backup files
+*.save
