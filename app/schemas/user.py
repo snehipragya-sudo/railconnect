@@ -18,3 +18,12 @@ class UserRead(BaseModel):
     email: EmailStr
     role: UserRole
     is_active: bool
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
