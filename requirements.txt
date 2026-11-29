@@ -3,3 +3,5 @@ fastapi
 uvicorn[standard]
 sqlmodel
 pydantic-settings
+pwdlib[argon2]
+email-validator
