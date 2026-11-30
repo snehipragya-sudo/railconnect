@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from app.api.routes.users import router as users_router
+from app.api.routes.trains import router as trains_router
 
 
 app = FastAPI(
@@ -10,6 +11,7 @@ app = FastAPI(
 )
 
 app.include_router(users_router)
+app.include_router(trains_router)
 
 
 @app.get("/health")
