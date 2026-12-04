@@ -1,3 +1,4 @@
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -13,7 +14,6 @@ from app.schemas.train_stop import (
     TrainStopRead,
     TrainStopUpdate,
 )
-
 
 router = APIRouter(
     prefix="/trains",
@@ -31,9 +31,114 @@ def build_stop_response(stop: TrainStop, station: Station):
         "city": station.city,
         "state": station.state,
         "stop_sequence": stop.stop_sequence,
+        "distance_from_origin_km": stop.distance_from_origin_km,
         "arrival_time": stop.arrival_time,
+        "arrival_day_offset": stop.arrival_day_offset,
         "departure_time": stop.departure_time,
+        "departure_day_offset": stop.departure_day_offset,
     }
+
+
+def validate_stop_distance(
+    session: Session,
+    train_id: int,
+    sequence: int,
+    distance: int,
+    exclude_stop_id: int | None = None,
+):
+    previous_statement = (
+        select(TrainStop)
+        .where(
+            TrainStop.train_id == train_id,
+            TrainStop.stop_sequence < sequence,
+        )
+        .order_by(TrainStop.stop_sequence.desc())
+    )
+
+    next_statement = (
+        select(TrainStop)
+        .where(
+            TrainStop.train_id == train_id,
+            TrainStop.stop_sequence > sequence,
+        )
+        .order_by(TrainStop.stop_sequence)
+    )
+
+    if exclude_stop_id is not None:
+        previous_statement = previous_statement.where(
+            TrainStop.id != exclude_stop_id
+        )
+        next_statement = next_statement.where(
+            TrainStop.id != exclude_stop_id
+        )
+
+    previous_stop = session.exec(previous_statement).first()
+    next_stop = session.exec(next_statement).first()
+
+    if (
+        previous_stop is not None
+        and distance < previous_stop.distance_from_origin_km
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Distance cannot be less than the previous stop",
+        )
+
+    if (
+        next_stop is not None
+        and distance > next_stop.distance_from_origin_km
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Distance cannot be greater than the next stop",
+        )
+
+
+def validate_stop_day_offsets(
+    arrival_time,
+    arrival_day_offset: int,
+    departure_time,
+    departure_day_offset: int,
+):
+    if arrival_time is None and arrival_day_offset != 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Arrival day offset requires an arrival time",
+        )
+
+    if departure_time is None and departure_day_offset != 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Departure day offset requires a departure time",
+        )
+
+    if arrival_time is None and departure_time is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="At least one arrival or departure time is required",
+        )
+
+    if (
+        arrival_time is not None
+        and departure_time is not None
+    ):
+        arrival_minutes = (
+            arrival_day_offset * 1440
+            + arrival_time.hour * 60
+            + arrival_time.minute
+        )
+
+        departure_minutes = (
+            departure_day_offset * 1440
+            + departure_time.hour * 60
+            + departure_time.minute
+        )
+
+        if departure_minutes < arrival_minutes:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Departure datetime cannot be before arrival datetime",
+            )
 
 
 # ADD STOP TO TRAIN — ADMIN ONLY
@@ -77,6 +182,20 @@ def add_train_stop(
             detail="Stop sequence already exists for this train",
         )
 
+    validate_stop_distance(
+        session,
+        train_id,
+        stop_data.stop_sequence,
+        stop_data.distance_from_origin_km,
+    )
+
+    validate_stop_day_offsets(
+        stop_data.arrival_time,
+        stop_data.arrival_day_offset,
+        stop_data.departure_time,
+        stop_data.departure_day_offset,
+    )
+
     stop = TrainStop(
         train_id=train_id,
         **stop_data.model_dump(),
@@ -91,7 +210,7 @@ def add_train_stop(
         session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Could not add stop. Check sequence and time values.",
+            detail="Could not add stop. Check sequence, distance and time values.",
         )
 
     return build_stop_response(stop, station)
@@ -165,7 +284,6 @@ def update_train_stop(
             detail="No update data provided",
         )
 
-    # Required foreign-key and sequence fields cannot be null.
     if (
         "station_id" in update_data
         and update_data["station_id"] is None
@@ -174,19 +292,50 @@ def update_train_stop(
         and update_data["stop_sequence"] is None
     ):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Station ID and stop sequence cannot be null",
         )
 
-    new_station_id = update_data.get("station_id", stop.station_id)
-    new_arrival = update_data.get("arrival_time", stop.arrival_time)
-    new_departure = update_data.get("departure_time", stop.departure_time)
-
-    if new_arrival is None and new_departure is None:
+    if (
+        "distance_from_origin_km" in update_data
+        and update_data["distance_from_origin_km"] is None
+    ):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="At least one arrival or departure time is required",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Distance cannot be null",
         )
+
+    new_station_id = update_data.get(
+        "station_id",
+        stop.station_id,
+    )
+
+    new_arrival = update_data.get(
+        "arrival_time",
+        stop.arrival_time,
+    )
+
+    new_departure = update_data.get(
+        "departure_time",
+        stop.departure_time,
+    )
+
+    new_arrival_offset = update_data.get(
+        "arrival_day_offset",
+        stop.arrival_day_offset,
+    )
+
+    new_departure_offset = update_data.get(
+        "departure_day_offset",
+        stop.departure_day_offset,
+    )
+
+    validate_stop_day_offsets(
+        new_arrival,
+        new_arrival_offset,
+        new_departure,
+        new_departure_offset,
+    )
 
     station = session.get(Station, new_station_id)
 
@@ -196,7 +345,10 @@ def update_train_stop(
             detail="Active station not found",
         )
 
-    new_sequence = update_data.get("stop_sequence", stop.stop_sequence)
+    new_sequence = update_data.get(
+        "stop_sequence",
+        stop.stop_sequence,
+    )
 
     if new_sequence != stop.stop_sequence:
         existing_stop = session.exec(
@@ -213,6 +365,19 @@ def update_train_stop(
                 detail="Stop sequence already exists for this train",
             )
 
+    new_distance = update_data.get(
+        "distance_from_origin_km",
+        stop.distance_from_origin_km,
+    )
+
+    validate_stop_distance(
+        session,
+        train_id,
+        new_sequence,
+        new_distance,
+        exclude_stop_id=stop_id,
+    )
+
     for field, value in update_data.items():
         setattr(stop, field, value)
 
@@ -225,7 +390,7 @@ def update_train_stop(
         session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Could not update stop. Check sequence and time values.",
+            detail="Could not update stop. Check sequence, distance and time values.",
         )
 
     return build_stop_response(stop, station)

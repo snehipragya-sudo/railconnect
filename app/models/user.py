@@ -27,6 +27,7 @@ class User(SQLModel, table=True):
     role: UserRole = Field(default=UserRole.PASSENGER)
 
     is_active: bool = Field(default=True)
+    token_version: int = Field(default=0, ge=0)
 
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc)
